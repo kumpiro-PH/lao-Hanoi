@@ -472,7 +472,7 @@ def show_lao_prediction(pairs, base, count, source):
 
     p = lao_prediction(pairs, base_input, selected)
     st.metric("เลขฐาน", base_input)
-    st.metric("Daily Number", p["daily"])
+    st.metric(f"Daily Number ({selected})", p["daily"])
     st.metric("ระบบสูตร", "15 สูตร + Dual-Core")
     st.info("Daily Number ในสูตร 15 สูตรต้นฉบับเป็นข้อมูลประกอบ ไม่ได้ถูกนำไปผสมกับผลลัพธ์สูตรทั้ง 15 สูตร")
 
@@ -570,7 +570,7 @@ def show_hanoi_prediction(df, source):
     st.metric("ผล 2D ล่าสุด", str(latest["bottom_2"]))
 
     st.markdown("### Daily Number")
-    st.metric("เลขประจำวัน", p["daily"])
+    st.metric(f"เลขประจำวัน ({day})", p["daily"])
 
     st.markdown("### สรุปตัวเลข")
     st.metric("เด่น", p["den"])

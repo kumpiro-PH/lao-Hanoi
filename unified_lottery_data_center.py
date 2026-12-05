@@ -52,7 +52,7 @@ LAO_DAILY = {
     "Thursday": "897693",
     "Friday": "305687",
     "Saturday": "7890123",
-    "Sunday": "8901234",
+    "Sunday": "379286",
 }
 
 

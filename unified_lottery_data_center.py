@@ -430,6 +430,30 @@ def lao_backtest(pairs: list[tuple[str, str]]) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def summarize_lao_digits(p: dict) -> dict:
+    freq_order = [d for d, _ in p.get("frequency", [])]
+    ensemble = p.get("ensemble", {})
+    ensemble_digits = []
+    for key in ["unified_4d", "unified_3d", "unified_2d"]:
+        for ch in str(ensemble.get(key, "")):
+            if ch.isdigit() and ch not in ensemble_digits:
+                ensemble_digits.append(ch)
+
+    ordered = []
+    for d in ensemble_digits + freq_order:
+        if d not in ordered:
+            ordered.append(d)
+    for d in [str(i) for i in range(10)]:
+        if d not in ordered:
+            ordered.append(d)
+
+    return {
+        "den": ordered[0],
+        "rong": ordered[1:4],
+        "kan": ordered[4:7],
+    }
+
+
 def show_lao_prediction(pairs, base, count, source):
     st.subheader("LAO AI — 15 Formula + Dual-Core v5.3")
     st.caption(f"ข้อมูล {count:,} แถว/คู่ • แหล่งข้อมูล: {source}")
@@ -451,6 +475,12 @@ def show_lao_prediction(pairs, base, count, source):
     st.metric("Daily Number", p["daily"])
     st.metric("ระบบสูตร", "15 สูตร + Dual-Core")
     st.info("Daily Number ในสูตร 15 สูตรต้นฉบับเป็นข้อมูลประกอบ ไม่ได้ถูกนำไปผสมกับผลลัพธ์สูตรทั้ง 15 สูตร")
+
+    summary_digits = summarize_lao_digits(p)
+    st.markdown("### สรุปตัวเลข")
+    st.metric("เด่น", summary_digits["den"])
+    st.metric("รอง", " - ".join(summary_digits["rong"]))
+    st.metric("กัน", " - ".join(summary_digits["kan"]))
 
     st.markdown("#### ผลลัพธ์จากสูตรทั้ง 15 สูตร")
     st.dataframe(pd.DataFrame(p["formula_rows"]), width="stretch", hide_index=True)

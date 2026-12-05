@@ -561,8 +561,31 @@ def show_hanoi_prediction(df, source):
     weights = pd.DataFrame(
         [{"สูตร": k, "Weight": round(v, 3)} for k, v in sorted(p["weights"].items(), key=lambda x: x[1], reverse=True)]
     )
-    st.markdown("#### Dynamic Formula Weights")
-    st.dataframe(weights, width="stretch", hide_index=True)
+digit_bt_fn = getattr(hanoi_engine, "formula_digit_backtest", None)
+    digit_bt = digit_bt_fn(df) if callable(digit_bt_fn) else pd.DataFrame()
+    if not digit_bt.empty:
+        st.markdown("#### Backtest เลขเด่นรายสูตร (Walk-forward)")
+        digit_summary = (
+            digit_bt.groupby("formula")
+            .agg(ทดสอบ=("date", "count"), Recall=("recall", "mean"), Precision=("precision", "mean"), F1=("f1", "mean"))
+            .reset_index()
+            .sort_values("F1", ascending=False)
+        )
+        for col in ["Recall", "Precision", "F1"]:
+            digit_summary[col] = (digit_summary[col] * 100).round(1)
+        st.dataframe(digit_summary, width="stretch", hide_index=True)
+        st.caption("Recall = สัดส่วนเลขที่ผลจริงมีอยู่ในชุดสูตร • Precision = ความกระชับของชุดเลข • F1 = คะแนนสมดุล")
+
+    ranking_fn = getattr(hanoi_engine, "formula_ranking", None)
+    ranking = ranking_fn(df) if callable(ranking_fn) else pd.DataFrame()
+    if not ranking.empty:
+        st.markdown("#### Formula Ranking / Walk-forward Backtest")
+        st.dataframe(ranking, width="stretch", hide_index=True)
+        detail_fn = getattr(hanoi_engine, "backtest_dataframe", None)
+        if callable(detail_fn):
+            with st.expander("ดูผล Backtest รายงวด"):
+                detail = detail_fn(df)
+                st.dataframe(detail, width="stretch", hide_index=True)
 
     digit_bt = hanoi_engine.formula_digit_backtest(df)
     if not digit_bt.empty:

@@ -431,16 +431,53 @@ def lao_backtest(pairs: list[tuple[str, str]]) -> pd.DataFrame:
 
 
 def summarize_lao_digits(p: dict) -> dict:
-    freq_order = [d for d, _ in p.get("frequency", [])]
+    daily_digits: list[str] = []
+    for ch in str(p.get("daily", "")):
+        if ch.isdigit() and ch not in daily_digits:
+            daily_digits.append(ch)
+
     ensemble = p.get("ensemble", {})
-    ensemble_digits = []
+    ensemble_digits: list[str] = []
     for key in ["unified_4d", "unified_3d", "unified_2d"]:
         for ch in str(ensemble.get(key, "")):
             if ch.isdigit() and ch not in ensemble_digits:
                 ensemble_digits.append(ch)
 
-    ordered = []
-    for d in ensemble_digits + freq_order:
+    freq_order = [d for d, _ in p.get("frequency", [])]
+
+    ordered: list[str] = []
+    for d in daily_digits + ensemble_digits + freq_order:
+        if d not in ordered:
+            ordered.append(d)
+    for d in [str(i) for i in range(10)]:
+        if d not in ordered:
+            ordered.append(d)
+
+    return {
+        "den": ordered[0],
+        "rong": ordered[1:4],
+        "kan": ordered[4:7],
+    }
+
+
+def summarize_hanoi_digits(p: dict) -> dict:
+    daily_digits: list[str] = []
+    for ch in str(p.get("daily", "")):
+        if ch.isdigit() and ch not in daily_digits:
+            daily_digits.append(ch)
+
+    base_digits: list[str] = []
+    val = str(p.get("den", ""))
+    if val.isdigit() and val not in base_digits:
+        base_digits.append(val)
+    for key in ["rong", "kan"]:
+        for ch in p.get(key, []):
+            s = str(ch)
+            if s.isdigit() and s not in base_digits:
+                base_digits.append(s)
+
+    ordered: list[str] = []
+    for d in daily_digits + base_digits:
         if d not in ordered:
             ordered.append(d)
     for d in [str(i) for i in range(10)]:
@@ -474,7 +511,7 @@ def show_lao_prediction(pairs, base, count, source):
     st.metric("เลขฐาน", base_input)
     st.metric(f"Daily Number ({selected})", p["daily"])
     st.metric("ระบบสูตร", "15 สูตร + Dual-Core")
-    st.info("Daily Number ในสูตร 15 สูตรต้นฉบับเป็นข้อมูลประกอบ ไม่ได้ถูกนำไปผสมกับผลลัพธ์สูตรทั้ง 15 สูตร")
+    st.caption(f"ตัวเลขใน Daily Number ของวัน {selected} ถูกนำไปร่วมจัดลำดับในส่วน สรุปตัวเลข ด้านล่าง")
 
     summary_digits = summarize_lao_digits(p)
     st.markdown("### สรุปตัวเลข")
@@ -564,18 +601,21 @@ def show_hanoi_prediction(df, source):
         st.warning("ข้อมูลยังไม่พอสำหรับคำนวณ")
         return
 
+    daily_val = hanoi_engine.DEFAULT_DAILY_NUMBERS.get(day, p.get("daily", ""))
+    summary_hanoi = summarize_hanoi_digits({**p, "daily": daily_val})
+
     st.markdown("### ผลย้อนหลังล่าสุด")
     st.metric("ฐานล่าสุด", str(latest["date"]))
     st.metric("ผล 3D ล่าสุด", str(latest["top_3"]))
     st.metric("ผล 2D ล่าสุด", str(latest["bottom_2"]))
 
     st.markdown("### Daily Number")
-    st.metric(f"เลขประจำวัน ({day})", p["daily"])
+    st.metric(f"เลขประจำวัน ({day})", daily_val)
 
     st.markdown("### สรุปตัวเลข")
-    st.metric("เด่น", p["den"])
-    st.metric("รอง", " - ".join(p["rong"]))
-    st.metric("กัน", " - ".join(p["kan"]))
+    st.metric("เด่น", summary_hanoi["den"])
+    st.metric("รอง", " - ".join(summary_hanoi["rong"]))
+    st.metric("กัน", " - ".join(summary_hanoi["kan"]))
 
     st.markdown("### ชุดเลข 2D เน้นไป-กลับ")
     st.write(" / ".join(p["pairs"]))

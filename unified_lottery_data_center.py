@@ -344,16 +344,15 @@ def load_lao_pairs_and_base(synced_mtime: float, legacy_mtime: float):
     if LAO_LEGACY.exists():
         raw = pd.read_csv(LAO_LEGACY, header=None, dtype=str, keep_default_na=False, encoding="utf-8-sig")
         pairs = []
+        last_6d_base = ""
         for _, r in raw.iterrows():
-            if (
-                len(r) >= 2
-                and str(r.iloc[0]).isdigit()
-                and len(str(r.iloc[0])) == 6
-                and str(r.iloc[1]).isdigit()
-                and len(str(r.iloc[1])) >= 4
-            ):
-                pairs.append((str(r.iloc[0]), str(r.iloc[1])[-4:].zfill(4)))
-        base = pairs[-1][1].zfill(6) if pairs else ""
+            col0 = clean_cell(r.iloc[0]) if len(r) >= 1 else ""
+            col1 = clean_cell(r.iloc[1]) if len(r) >= 2 else ""
+            if col0.isdigit() and len(col0) == 6:
+                last_6d_base = col0
+            if col0.isdigit() and len(col0) == 6 and col1.isdigit() and len(col1) >= 4:
+                pairs.append((col0, col1[-4:].zfill(4)))
+        base = last_6d_base or (pairs[-1][0] if pairs else "")
         return pairs, base, len(pairs), "Legacy base/result CSV ที่แนบมากับโปรเจกต์"
 
     return [], "", 0, "ยังไม่มีประวัติหวยลาว"

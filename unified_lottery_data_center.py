@@ -472,33 +472,82 @@ def cached_hanoi_backtest_detail(df: pd.DataFrame) -> pd.DataFrame:
     return fn(df) if callable(fn) else pd.DataFrame()
 
 
-def summarize_lao_digits(p: dict) -> dict:
-    daily_digits: list[str] = []
-    for ch in str(p.get("daily", "")):
-        if ch.isdigit() and ch not in daily_digits:
-            daily_digits.append(ch)
+def compute_daily_weighted_scores(p: dict, daily_weight: float = 2.0) -> list[dict]:
+    """คำนวณคะแนนถ่วงน้ำหนักของเลข 0-9 โดยผสาน Daily Number + 15 สูตร + Dual-Core."""
+    scores: dict[str, float] = {str(d): 0.0 for d in range(10)}
+    daily_str = str(p.get("daily", ""))
+    daily_digits = [ch for ch in daily_str if ch.isdigit()]
+
+    n_daily = len(daily_digits)
+    for idx, d in enumerate(daily_digits):
+        decay = (n_daily - idx) / max(n_daily, 1)
+        scores[d] += daily_weight * (0.6 + 0.4 * decay)
+
+    freq_map = {str(d): float(cnt) for d, cnt in p.get("frequency", [])}
+    for d, cnt in freq_map.items():
+        scores[d] += cnt * 1.0
 
     ensemble = p.get("ensemble", {})
-    ensemble_digits: list[str] = []
     for key in ["unified_4d", "unified_3d", "unified_2d"]:
         for ch in str(ensemble.get(key, "")):
-            if ch.isdigit() and ch not in ensemble_digits:
-                ensemble_digits.append(ch)
+            if ch.isdigit():
+                scores[ch] += 1.5
 
-    freq_order = [d for d, _ in p.get("frequency", [])]
+    for key in ["core_3d", "core_2d"]:
+        for item in ensemble.get(key, []):
+            for ch in str(item):
+                if ch.isdigit():
+                    scores[ch] += 0.5
 
-    ordered: list[str] = []
-    for d in daily_digits + ensemble_digits + freq_order:
-        if d not in ordered:
-            ordered.append(d)
-    for d in [str(i) for i in range(10)]:
-        if d not in ordered:
-            ordered.append(d)
+    ranked = sorted(scores.items(), key=lambda x: (-x[1], int(x[0])))
+    return [
+        {
+            "อันดับ": i + 1,
+            "เลข": d,
+            "อยู่ใน Daily": "ใช่" if d in daily_digits else "-",
+            "ความถี่ 15 สูตร": int(freq_map.get(d, 0)),
+            "คะแนนรวม": round(sc, 2),
+        }
+        for i, (d, sc) in enumerate(ranked)
+    ]
 
+
+def rank_candidates_with_daily(candidates: list[str], score_map: dict[str, float], daily_digits: list[str]) -> list[dict]:
+    daily_set = set(daily_digits)
+    scored_items = []
+    for item in candidates:
+        s = str(item).strip()
+        digit_score = sum(score_map.get(ch, 0.0) for ch in s if ch.isdigit())
+        daily_hits = sum(1 for ch in s if ch in daily_set)
+        total = round(digit_score + (daily_hits * 1.25), 2)
+        scored_items.append((s, total, daily_hits))
+    scored_items.sort(key=lambda x: (-x[1], -x[2], x[0]))
+    return [
+        {
+            "อันดับ": idx + 1,
+            "ชุดเลข": num,
+            "ตรง Daily (หลัก)": hits,
+            "คะแนนรวม": pts,
+        }
+        for idx, (num, pts, hits) in enumerate(scored_items)
+    ]
+
+
+def summarize_lao_digits(p: dict, daily_weight: float = 2.0) -> dict:
+    weighted = compute_daily_weighted_scores(p, daily_weight=daily_weight)
+    ordered = [row["เลข"] for row in weighted]
+    score_map = {row["เลข"]: float(row["คะแนนรวม"]) for row in weighted}
+    daily_digits = [ch for ch in str(p.get("daily", "")) if ch.isdigit()]
+    ensemble = p.get("ensemble", {})
+    ranked_3d = rank_candidates_with_daily(list(ensemble.get("core_3d", [])), score_map, daily_digits)
+    ranked_2d = rank_candidates_with_daily(list(ensemble.get("core_2d", [])), score_map, daily_digits)
     return {
         "den": ordered[0],
         "rong": ordered[1:4],
         "kan": ordered[4:7],
+        "weighted_table": weighted,
+        "ranked_3d": ranked_3d,
+        "ranked_2d": ranked_2d,
     }
 
 
@@ -545,6 +594,7 @@ def show_lao_prediction(pairs, base, count, source):
     default = day_options.index(today) if today in day_options else 0
     selected = st.selectbox("เลือกวันสำหรับ Daily Number (หวยลาว)", day_options, index=default, key="lao_day")
     base_input = st.text_input("เลขฐาน 6 หลัก", value=base, max_chars=6, key="lao_base").strip()
+    daily_weight = st.slider("น้ำหนัก Daily Number", min_value=0.0, max_value=5.0, value=2.0, step=0.5, key="lao_daily_w")
     if len(base_input) != 6 or not base_input.isdigit():
         st.error("เลขฐานต้องเป็นตัวเลข 6 หลัก")
         return
@@ -556,14 +606,17 @@ def show_lao_prediction(pairs, base, count, source):
 
     st.metric("เลขฐาน", base_input)
     st.metric(f"Daily Number ({selected})", p["daily"])
-    st.metric("ระบบสูตร", "15 สูตร + Dual-Core")
-    st.caption(f"ตัวเลขใน Daily Number ของวัน {selected} ถูกนำไปร่วมจัดลำดับในส่วน สรุปตัวเลข ด้านล่าง")
+    st.metric("ระบบสูตร", "15 สูตร + Dual-Core + Daily Weight")
+    st.caption(f"Daily Number ของวัน {selected} ถูกนำมาถ่วงน้ำหนัก (x{daily_weight:.1f}) ร่วมกับ 15 สูตรและ Dual-Core")
 
-    summary_digits = summarize_lao_digits(p)
-    st.markdown("### สรุปตัวเลข")
+    summary_digits = summarize_lao_digits(p, daily_weight=float(daily_weight))
+    st.markdown("### สรุปตัวเลข (ผสาน Daily Number + สูตร)")
     st.metric("เด่น", summary_digits["den"])
     st.metric("รอง", " - ".join(summary_digits["rong"]))
     st.metric("กัน", " - ".join(summary_digits["kan"]))
+
+    st.markdown("#### คะแนนถ่วงน้ำหนักเลขเด่น (Daily + 15 สูตร + Dual-Core)")
+    st.dataframe(pd.DataFrame(summary_digits["weighted_table"]), width="stretch", hide_index=True)
 
     st.markdown("#### ผลลัพธ์จากสูตรทั้ง 15 สูตร")
     st.dataframe(pd.DataFrame(p["formula_rows"]), width="stretch", hide_index=True)
@@ -604,10 +657,18 @@ def show_lao_prediction(pairs, base, count, source):
     st.metric("Ensemble 3D", e["unified_3d"])
     st.metric("Ensemble 2D", e["unified_2d"])
 
-    st.markdown("#### 3D Candidates")
-    st.write("\n".join(f"{i + 1}. {n}" for i, n in enumerate(e["core_3d"])))
-    st.markdown("#### 2D Candidates")
-    st.write("\n".join(f"{i + 1}. {n}" for i, n in enumerate(e["core_2d"])))
+    st.markdown("#### 3D Candidates (จัดอันดับผสาน Daily Number)")
+    if summary_digits["ranked_3d"]:
+        st.dataframe(pd.DataFrame(summary_digits["ranked_3d"]), width="stretch", hide_index=True)
+    else:
+        st.write("\n".join(f"{i + 1}. {n}" for i, n in enumerate(e["core_3d"])))
+
+    st.markdown("#### 2D Candidates (จัดอันดับผสาน Daily Number)")
+    if summary_digits["ranked_2d"]:
+        st.dataframe(pd.DataFrame(summary_digits["ranked_2d"]), width="stretch", hide_index=True)
+    else:
+        st.write("\n".join(f"{i + 1}. {n}" for i, n in enumerate(e["core_2d"])))
+
     st.caption("สถิติและสูตรเป็นเครื่องมือวิเคราะห์ย้อนหลัง ไม่ใช่การรับประกันผลรางวัล")
 
     bt = lao_backtest(pairs)

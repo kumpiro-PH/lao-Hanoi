@@ -41,7 +41,9 @@ SOURCES = {
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; UnifiedLotteryAI/2.0)"}
 DATE_RE = re.compile(r"\d{1,2}/\d{1,2}/\d{4}")
 
-sys.path.insert(0, str(LEGACY_DIR))
+if str(LEGACY_DIR) not in sys.path:
+    sys.path.insert(0, str(LEGACY_DIR))
+
 import HANOI_AI_PROFESSIONAL_v2 as hanoi_engine
 import LAO_AI_DUAL_CORE_v5_3 as lao_engine
 
@@ -156,9 +158,24 @@ def clean_cell(v) -> str:
     return s.replace(",", "").strip()
 
 
-def normalize_date(v) -> str:
+def parse_date(v):
     m = DATE_RE.search(clean_cell(v))
-    return m.group(0) if m else ""
+    if not m:
+        return pd.NaT
+    try:
+        d, mo, y = map(int, m.group(0).split("/"))
+        y = y - 543 if y >= 2400 else y
+        return pd.Timestamp(year=y, month=mo, day=d)
+    except Exception:
+        return pd.NaT
+
+
+def normalize_date(v) -> str:
+    dt = parse_date(v)
+    if pd.isna(dt):
+        m = DATE_RE.search(clean_cell(v))
+        return m.group(0) if m else ""
+    return dt.strftime("%d/%m/%Y")
 
 
 def normalize_number(v, width: int) -> str:
@@ -166,20 +183,51 @@ def normalize_number(v, width: int) -> str:
     return s.zfill(width)[-width:] if s.isdigit() else ""
 
 
-def parse_date(v):
+def get_latest_valid_base(df: pd.DataFrame, col: str = "first_prize", width: int = 6) -> str:
+    if df.empty or col not in df:
+        return ""
+    for val in reversed(df[col].tolist()):
+        num = normalize_number(val, width)
+        if len(num) == width and num.isdigit():
+            return num
+    return ""
+
+
+def fetch_html(session: requests.Session, url: str) -> str:
     try:
-        d, m, y = map(int, str(v).split("/"))
-        y = y - 543 if y >= 2400 else y
-        return pd.Timestamp(year=y, month=m, day=d)
-    except Exception:
-        return pd.NaT
-
-
-def fetch_html(url: str) -> str:
-    r = requests.get(url, headers=HEADERS, timeout=30)
-    r.raise_for_status()
-    r.encoding = r.apparent_encoding or r.encoding
+        r = session.get(url, headers=HEADERS, timeout=30)
+        r.raise_for_status()
+    except requests.RequestException as exc:
+        raise RuntimeError(f"เชื่อมต่อแหล่งข้อมูลไม่สำเร็จ ({url}): {exc}") from exc
+    r.encoding = r.apparent_encoding or r.encoding or "utf-8"
     return r.text
+
+
+def _parse_rows_from_matrix(matrix: list[list[str]], kind: str) -> list[dict]:
+    out: list[dict] = []
+    for row in matrix:
+        if len(row) < 5:
+            continue
+        date = normalize_date(row[0])
+        if not date:
+            continue
+        if kind == "lao":
+            out.append({
+                "date": date,
+                "first_prize": normalize_number(row[1], 6),
+                "top_3": normalize_number(row[2], 3),
+                "top_2": normalize_number(row[3], 2),
+                "bottom_2": normalize_number(row[4], 2),
+            })
+        else:
+            out.append({
+                "date": date,
+                "special": normalize_number(row[1], 5),
+                "first_prize": normalize_number(row[2], 5),
+                "top_3": normalize_number(row[3], 3),
+                "bottom_2": normalize_number(row[4], 2),
+            })
+    return out
 
 
 def table_to_records(html: str, kind: str) -> list[dict]:
@@ -192,55 +240,15 @@ def table_to_records(html: str, kind: str) -> list[dict]:
         matrix = [[clean_cell(c.get_text(" ", strip=True)) for c in tr.find_all(["th", "td"])] for tr in trs]
         if not matrix or not any("วันที่" in x or "งวด" in x for x in matrix[0]):
             continue
-        for row in matrix[1:]:
-            if len(row) < 5:
-                continue
-            date = normalize_date(row[0])
-            if not date:
-                continue
-            if kind == "lao":
-                out.append({
-                    "date": date,
-                    "first_prize": normalize_number(row[1], 6),
-                    "top_3": normalize_number(row[2], 3),
-                    "top_2": normalize_number(row[3], 2),
-                    "bottom_2": normalize_number(row[4], 2),
-                })
-            else:
-                out.append({
-                    "date": date,
-                    "special": normalize_number(row[1], 5),
-                    "first_prize": normalize_number(row[2], 5),
-                    "top_3": normalize_number(row[3], 3),
-                    "bottom_2": normalize_number(row[4], 2),
-                })
+        out = _parse_rows_from_matrix(matrix[1:], kind)
         if out:
             break
 
     if not out:
         try:
             for frame in pd.read_html(StringIO(html)):
-                for _, r in frame.fillna("").astype(str).iterrows():
-                    vals = [clean_cell(x) for x in r.tolist()]
-                    if len(vals) < 5 or not normalize_date(vals[0]):
-                        continue
-                    date = normalize_date(vals[0])
-                    if kind == "lao":
-                        out.append({
-                            "date": date,
-                            "first_prize": normalize_number(vals[1], 6),
-                            "top_3": normalize_number(vals[2], 3),
-                            "top_2": normalize_number(vals[3], 2),
-                            "bottom_2": normalize_number(vals[4], 2),
-                        })
-                    else:
-                        out.append({
-                            "date": date,
-                            "special": normalize_number(vals[1], 5),
-                            "first_prize": normalize_number(vals[2], 5),
-                            "top_3": normalize_number(vals[3], 3),
-                            "bottom_2": normalize_number(vals[4], 2),
-                        })
+                matrix = [[clean_cell(x) for x in r.tolist()] for _, r in frame.fillna("").astype(str).iterrows()]
+                out = _parse_rows_from_matrix(matrix, kind)
                 if out:
                     break
         except Exception:
@@ -251,19 +259,23 @@ def table_to_records(html: str, kind: str) -> list[dict]:
 def fetch_history(kind: str, years: int = 10, max_pages: int = 250) -> pd.DataFrame:
     rows: list[dict] = []
     seen = set()
-    for page in range(1, max_pages + 1):
-        batch = table_to_records(fetch_html(SOURCES[kind]["url"].format(years=years, page=page)), kind)
-        if not batch:
-            break
-        sig = tuple((x["date"], x.get("first_prize", "")) for x in batch)
-        if sig in seen:
-            break
-        seen.add(sig)
-        rows.extend(batch)
-        time.sleep(0.2)
+    with requests.Session() as session:
+        for page in range(1, max_pages + 1):
+            html = fetch_html(session, SOURCES[kind]["url"].format(years=years, page=page))
+            batch = table_to_records(html, kind)
+            if not batch:
+                break
+            sig = tuple((x["date"], x.get("first_prize", "")) for x in batch)
+            if sig in seen:
+                break
+            seen.add(sig)
+            rows.extend(batch)
+            time.sleep(0.2)
     if not rows:
         raise RuntimeError("ไม่พบตารางผลรางวัลจาก ThaiORC หรือรูปแบบหน้าเว็บเปลี่ยนไป")
-    df = pd.DataFrame(rows).drop_duplicates("date", keep="first")
+    df = pd.DataFrame(rows)
+    df["date"] = df["date"].map(normalize_date)
+    df = df[df["date"] != ""].drop_duplicates("date", keep="first")
     return df[SOURCES[kind]["columns"]]
 
 
@@ -279,6 +291,7 @@ def load_csv(path_str: str, kind: str, mtime: float) -> pd.DataFrame:
         for c in cols:
             if c not in df:
                 df[c] = ""
+        df["date"] = df["date"].map(lambda v: normalize_date(v) or clean_cell(v))
         return df[cols]
     except Exception:
         return pd.DataFrame(columns=cols, dtype=str)
@@ -293,11 +306,18 @@ def merge_save(kind: str, incoming: pd.DataFrame):
     path = LAO_FILE if kind == "lao" else HANOI_FILE
     cols = SOURCES[kind]["columns"]
     old = get_csv_df(path, kind)
-    merged = pd.concat([incoming[cols], old[cols]], ignore_index=True).drop_duplicates("date", keep="first")
-    merged["_dt"] = merged.date.map(parse_date)
-    merged = merged.sort_values("_dt", ascending=False).drop(columns="_dt").reset_index(drop=True)
+    inc = incoming[cols].copy()
+    inc["date"] = inc["date"].map(normalize_date)
+    merged = pd.concat([inc, old[cols]], ignore_index=True)
+    merged = merged[merged["date"] != ""].drop_duplicates("date", keep="first")
+    merged["_dt"] = merged["date"].map(parse_date)
+    merged = merged.sort_values("_dt", ascending=False, na_position="last").drop(columns="_dt").reset_index(drop=True)
     merged.to_csv(path, index=False, encoding="utf-8-sig")
-    st.cache_data.clear()
+    load_csv.clear()
+    load_lao_pairs_and_base.clear()
+    load_hanoi_df.clear()
+    lao_prediction.clear()
+    lao_backtest.clear()
     return merged, max(0, len(merged) - len(old))
 
 
@@ -324,16 +344,16 @@ def load_lao_pairs_and_base(synced_mtime: float, legacy_mtime: float):
     synced = get_csv_df(LAO_FILE, "lao")
     if not synced.empty:
         x = synced.copy()
-        x["dt"] = x.date.map(parse_date)
+        x["dt"] = x["date"].map(parse_date)
         x = x.dropna(subset=["dt"]).sort_values("dt").reset_index(drop=True)
-        x["first_prize"] = x.first_prize.map(lambda v: normalize_number(v, 6))
+        x["first_prize"] = x["first_prize"].map(lambda v: normalize_number(v, 6))
         pairs = []
         for i in range(1, len(x)):
-            prev = x.iloc[i - 1].first_prize
-            actual = x.iloc[i].first_prize
-            if prev.isdigit() and actual.isdigit():
+            prev = x.iloc[i - 1]["first_prize"]
+            actual = x.iloc[i]["first_prize"]
+            if len(prev) == 6 and prev.isdigit() and len(actual) >= 4 and actual.isdigit():
                 pairs.append((prev, actual[-4:].zfill(4)))
-        base = x.iloc[-1].first_prize if len(x) else ""
+        base = get_latest_valid_base(x, "first_prize", 6) or (pairs[-1][0] if pairs else "")
         return (
             pairs,
             base,
@@ -371,11 +391,11 @@ def load_hanoi_df(synced_mtime: float, legacy_mtime: float):
     for c in ["date", "special", "first_prize", "top_3", "bottom_2"]:
         if c not in df:
             df[c] = ""
-    df["dt"] = df.date.map(parse_date)
+    df["dt"] = df["date"].map(parse_date)
     df = df.dropna(subset=["dt"]).copy()
-    df["top_3"] = df.top_3.map(lambda x: normalize_number(x, 3))
-    df["bottom_2"] = df.bottom_2.map(lambda x: normalize_number(x, 2))
-    df["weekday_en"] = df.dt.dt.day_name()
+    df["top_3"] = df["top_3"].map(lambda x: normalize_number(x, 3))
+    df["bottom_2"] = df["bottom_2"].map(lambda x: normalize_number(x, 2))
+    df["weekday_en"] = df["dt"].dt.day_name()
     df = df.sort_values("dt").reset_index(drop=True)
     return df, source
 
@@ -427,6 +447,29 @@ def lao_backtest(pairs: list[tuple[str, str]]) -> pd.DataFrame:
                 "2D ท้ายตรง": int(pred[-2:] == actual[-2:]),
             })
     return pd.DataFrame(rows)
+
+
+@st.cache_data(show_spinner=False)
+def cached_hanoi_prediction(df: pd.DataFrame, day: str):
+    return hanoi_engine.generate_prediction(df, day)
+
+
+@st.cache_data(show_spinner=False)
+def cached_hanoi_digit_backtest(df: pd.DataFrame) -> pd.DataFrame:
+    fn = getattr(hanoi_engine, "formula_digit_backtest", None)
+    return fn(df) if callable(fn) else pd.DataFrame()
+
+
+@st.cache_data(show_spinner=False)
+def cached_hanoi_ranking(df: pd.DataFrame) -> pd.DataFrame:
+    fn = getattr(hanoi_engine, "formula_ranking", None)
+    return fn(df) if callable(fn) else pd.DataFrame()
+
+
+@st.cache_data(show_spinner=False)
+def cached_hanoi_backtest_detail(df: pd.DataFrame) -> pd.DataFrame:
+    fn = getattr(hanoi_engine, "backtest_dataframe", None)
+    return fn(df) if callable(fn) else pd.DataFrame()
 
 
 def summarize_lao_digits(p: dict) -> dict:
@@ -507,6 +550,10 @@ def show_lao_prediction(pairs, base, count, source):
         return
 
     p = lao_prediction(pairs, base_input, selected)
+    if not p:
+        st.warning("ไม่สามารถคำนวณผลลัพธ์ได้")
+        return
+
     st.metric("เลขฐาน", base_input)
     st.metric(f"Daily Number ({selected})", p["daily"])
     st.metric("ระบบสูตร", "15 สูตร + Dual-Core")
@@ -595,7 +642,7 @@ def show_hanoi_prediction(df, source):
     today = datetime.now().strftime("%A")
     default = day_options.index(today) if today in day_options else 0
     day = st.selectbox("เลือกวันงวดถัดไป", day_options, index=default, key="hanoi_day")
-    p = hanoi_engine.generate_prediction(df, day)
+    p = cached_hanoi_prediction(df, day)
     if not p:
         st.warning("ข้อมูลยังไม่พอสำหรับคำนวณ")
         return
@@ -633,8 +680,7 @@ def show_hanoi_prediction(df, source):
     st.markdown("#### Dynamic Formula Weights")
     st.dataframe(weights, width="stretch", hide_index=True)
 
-    digit_bt_fn = getattr(hanoi_engine, "formula_digit_backtest", None)
-    digit_bt = digit_bt_fn(df) if callable(digit_bt_fn) else pd.DataFrame()
+    digit_bt = cached_hanoi_digit_backtest(df)
     if not digit_bt.empty:
         st.markdown("#### Backtest เลขเด่นรายสูตร (Walk-forward)")
         digit_summary = (
@@ -648,15 +694,13 @@ def show_hanoi_prediction(df, source):
         st.dataframe(digit_summary, width="stretch", hide_index=True)
         st.caption("Recall = สัดส่วนเลขที่ผลจริงมีอยู่ในชุดสูตร • Precision = ความกระชับของชุดเลข • F1 = คะแนนสมดุล")
 
-    ranking_fn = getattr(hanoi_engine, "formula_ranking", None)
-    ranking = ranking_fn(df) if callable(ranking_fn) else pd.DataFrame()
+    ranking = cached_hanoi_ranking(df)
     if not ranking.empty:
         st.markdown("#### Formula Ranking / Walk-forward Backtest")
         st.dataframe(ranking, width="stretch", hide_index=True)
-        detail_fn = getattr(hanoi_engine, "backtest_dataframe", None)
-        if callable(detail_fn):
+        detail = cached_hanoi_backtest_detail(df)
+        if not detail.empty:
             with st.expander("ดูผล Backtest รายงวด"):
-                detail = detail_fn(df)
                 st.dataframe(detail, width="stretch", hide_index=True)
 
     st.caption("คะแนน Hit และ Weight เป็นสถิติจากข้อมูลย้อนหลัง ไม่ใช่ความน่าจะเป็นหรือการรับประกันผล")

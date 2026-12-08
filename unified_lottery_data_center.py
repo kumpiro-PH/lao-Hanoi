@@ -18,7 +18,7 @@ import streamlit as st
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = APP_DIR / "data"
 LEGACY_DIR = APP_DIR / "legacy_engines"
-DATA_DIR.mkdir(exist_ok=True)
+DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 LAO_FILE = DATA_DIR / "history_lao.csv"
 HANOI_FILE = DATA_DIR / "history_hanoi.csv"
@@ -41,11 +41,17 @@ SOURCES = {
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; UnifiedLotteryAI/2.0)"}
 DATE_RE = re.compile(r"\d{1,2}/\d{1,2}/\d{4}")
 
-if str(LEGACY_DIR) not in sys.path:
+if LEGACY_DIR.exists() and str(LEGACY_DIR) not in sys.path:
     sys.path.insert(0, str(LEGACY_DIR))
 
-import HANOI_AI_PROFESSIONAL_v2 as hanoi_engine
-import LAO_AI_DUAL_CORE_v5_3 as lao_engine
+try:
+    import HANOI_AI_PROFESSIONAL_v2 as hanoi_engine
+    import LAO_AI_DUAL_CORE_v5_3 as lao_engine
+    ENGINE_IMPORT_ERROR = ""
+except Exception as exc:
+    hanoi_engine = None
+    lao_engine = None
+    ENGINE_IMPORT_ERROR = str(exc)
 
 LAO_DAILY = {
     "Monday": "056787",
@@ -238,7 +244,10 @@ def table_to_records(html: str, kind: str) -> list[dict]:
         if len(trs) < 2:
             continue
         matrix = [[clean_cell(c.get_text(" ", strip=True)) for c in tr.find_all(["th", "td"])] for tr in trs]
-        if not matrix or not any("วันที่" in x or "งวด" in x for x in matrix[0]):
+        header_text = " ".join(matrix[0]) if matrix else ""
+        if not matrix or not ("วันที่" in header_text or "งวด" in header_text):
+            continue
+        if len(matrix[0]) < 5:
             continue
         out = _parse_rows_from_matrix(matrix[1:], kind)
         if out:
@@ -247,6 +256,8 @@ def table_to_records(html: str, kind: str) -> list[dict]:
     if not out:
         try:
             for frame in pd.read_html(StringIO(html)):
+                if frame.shape[1] < 5:
+                    continue
                 matrix = [[clean_cell(x) for x in r.tolist()] for _, r in frame.fillna("").astype(str).iterrows()]
                 out = _parse_rows_from_matrix(matrix, kind)
                 if out:
@@ -265,7 +276,7 @@ def fetch_history(kind: str, years: int = 10, max_pages: int = 250) -> pd.DataFr
             batch = table_to_records(html, kind)
             if not batch:
                 break
-            sig = tuple((x["date"], x.get("first_prize", "")) for x in batch)
+            sig = tuple((x["date"], x.get("first_prize", ""), x.get("bottom_2", "")) for x in batch)
             if sig in seen:
                 break
             seen.add(sig)
@@ -277,6 +288,18 @@ def fetch_history(kind: str, years: int = 10, max_pages: int = 250) -> pd.DataFr
     df["date"] = df["date"].map(normalize_date)
     df = df[df["date"] != ""].drop_duplicates("date", keep="first")
     return df[SOURCES[kind]["columns"]]
+
+
+def clear_all_caches():
+    load_csv.clear()
+    load_lao_pairs_and_base.clear()
+    load_hanoi_df.clear()
+    lao_prediction.clear()
+    lao_backtest.clear()
+    cached_hanoi_prediction.clear()
+    cached_hanoi_digit_backtest.clear()
+    cached_hanoi_ranking.clear()
+    cached_hanoi_backtest_detail.clear()
 
 
 @st.cache_data(show_spinner=False)
@@ -313,11 +336,7 @@ def merge_save(kind: str, incoming: pd.DataFrame):
     merged["_dt"] = merged["date"].map(parse_date)
     merged = merged.sort_values("_dt", ascending=False, na_position="last").drop(columns="_dt").reset_index(drop=True)
     merged.to_csv(path, index=False, encoding="utf-8-sig")
-    load_csv.clear()
-    load_lao_pairs_and_base.clear()
-    load_hanoi_df.clear()
-    lao_prediction.clear()
-    lao_backtest.clear()
+    clear_all_caches()
     return merged, max(0, len(merged) - len(old))
 
 
@@ -329,13 +348,16 @@ def write_log(kind: str, status: str, count: int, msg: str = ""):
         "rows": count,
         "message": msg,
     }
-    pd.DataFrame([row]).to_csv(
-        SYNC_LOG,
-        mode="a" if SYNC_LOG.exists() else "w",
-        header=not SYNC_LOG.exists(),
-        index=False,
-        encoding="utf-8-sig",
-    )
+    try:
+        pd.DataFrame([row]).to_csv(
+            SYNC_LOG,
+            mode="a" if SYNC_LOG.exists() else "w",
+            header=not SYNC_LOG.exists(),
+            index=False,
+            encoding="utf-8-sig",
+        )
+    except Exception:
+        pass
 
 
 @st.cache_data(show_spinner=False)
@@ -402,7 +424,7 @@ def load_hanoi_df(synced_mtime: float, legacy_mtime: float):
 
 @st.cache_data(show_spinner=False)
 def lao_prediction(pairs: list[tuple[str, str]], base: str, day: str):
-    if not base or not base.isdigit() or len(base) != 6:
+    if not base or not base.isdigit() or len(base) != 6 or lao_engine is None:
         return None
     formula_rows = []
     digits: list[str] = []
@@ -450,30 +472,44 @@ def lao_backtest(pairs: list[tuple[str, str]]) -> pd.DataFrame:
 
 
 @st.cache_data(show_spinner=False)
-def cached_hanoi_prediction(df: pd.DataFrame, day: str):
+def cached_hanoi_prediction(mtime: float, day: str):
+    _ = mtime
+    if hanoi_engine is None:
+        return None
+    df, _ = load_hanoi_df(mtime, HANOI_LEGACY.stat().st_mtime if HANOI_LEGACY.exists() else 0.0)
+    if df.empty:
+        return None
     return hanoi_engine.generate_prediction(df, day)
 
 
 @st.cache_data(show_spinner=False)
-def cached_hanoi_digit_backtest(df: pd.DataFrame) -> pd.DataFrame:
+def cached_hanoi_digit_backtest(mtime: float) -> pd.DataFrame:
+    if hanoi_engine is None:
+        return pd.DataFrame()
+    df, _ = load_hanoi_df(mtime, HANOI_LEGACY.stat().st_mtime if HANOI_LEGACY.exists() else 0.0)
     fn = getattr(hanoi_engine, "formula_digit_backtest", None)
-    return fn(df) if callable(fn) else pd.DataFrame()
+    return fn(df) if callable(fn) and not df.empty else pd.DataFrame()
 
 
 @st.cache_data(show_spinner=False)
-def cached_hanoi_ranking(df: pd.DataFrame) -> pd.DataFrame:
+def cached_hanoi_ranking(mtime: float) -> pd.DataFrame:
+    if hanoi_engine is None:
+        return pd.DataFrame()
+    df, _ = load_hanoi_df(mtime, HANOI_LEGACY.stat().st_mtime if HANOI_LEGACY.exists() else 0.0)
     fn = getattr(hanoi_engine, "formula_ranking", None)
-    return fn(df) if callable(fn) else pd.DataFrame()
+    return fn(df) if callable(fn) and not df.empty else pd.DataFrame()
 
 
 @st.cache_data(show_spinner=False)
-def cached_hanoi_backtest_detail(df: pd.DataFrame) -> pd.DataFrame:
+def cached_hanoi_backtest_detail(mtime: float) -> pd.DataFrame:
+    if hanoi_engine is None:
+        return pd.DataFrame()
+    df, _ = load_hanoi_df(mtime, HANOI_LEGACY.stat().st_mtime if HANOI_LEGACY.exists() else 0.0)
     fn = getattr(hanoi_engine, "backtest_dataframe", None)
-    return fn(df) if callable(fn) else pd.DataFrame()
+    return fn(df) if callable(fn) and not df.empty else pd.DataFrame()
 
 
 def compute_daily_weighted_scores(p: dict, daily_weight: float = 2.0) -> list[dict]:
-    """คำนวณคะแนนถ่วงน้ำหนักของเลข 0-9 โดยผสาน Daily Number + 15 สูตร + Dual-Core."""
     scores: dict[str, float] = {str(d): 0.0 for d in range(10)}
     daily_str = str(p.get("daily", ""))
     daily_digits = [ch for ch in daily_str if ch.isdigit()]
@@ -585,6 +621,9 @@ def summarize_hanoi_digits(p: dict) -> dict:
 def show_lao_prediction(pairs, base, count, source):
     st.subheader("LAO AI — 15 Formula + Dual-Core v5.3")
     st.caption(f"ข้อมูล {count:,} แถว/คู่ • แหล่งข้อมูล: {source}")
+    if lao_engine is None:
+        st.error(f"ไม่สามารถโหลดโมดูล Lao Engine ได้: {ENGINE_IMPORT_ERROR}")
+        return
     if not base or len(base) != 6:
         st.warning("ยังไม่มีเลขฐาน 6 หลัก กรุณา Sync หรือเติมข้อมูลก่อน")
         return
@@ -616,26 +655,26 @@ def show_lao_prediction(pairs, base, count, source):
     st.metric("กัน", " - ".join(summary_digits["kan"]))
 
     st.markdown("#### คะแนนถ่วงน้ำหนักเลขเด่น (Daily + 15 สูตร + Dual-Core)")
-    st.dataframe(pd.DataFrame(summary_digits["weighted_table"]), width="stretch", hide_index=True)
+    st.dataframe(pd.DataFrame(summary_digits["weighted_table"]), use_container_width=True, hide_index=True)
 
     st.markdown("#### ผลลัพธ์จากสูตรทั้ง 15 สูตร")
-    st.dataframe(pd.DataFrame(p["formula_rows"]), width="stretch", hide_index=True)
+    st.dataframe(pd.DataFrame(p["formula_rows"]), use_container_width=True, hide_index=True)
 
     freqdf = pd.DataFrame([{"อันดับ": i + 1, "เลข": d, "จำนวนครั้ง": n} for i, (d, n) in enumerate(p["frequency"])])
     st.markdown("#### ความถี่รวม 60 หลัก")
-    st.dataframe(freqdf, width="stretch", hide_index=True)
+    st.dataframe(freqdf, use_container_width=True, hide_index=True)
 
     st.markdown("#### Top 5 digits")
     st.dataframe(
         pd.DataFrame([{"อันดับ": i + 1, "เลขเด่น": d, "จำนวนครั้ง": n} for i, (d, n) in enumerate(p["frequency"][:5])]),
-        width="stretch",
+        use_container_width=True,
         hide_index=True,
     )
 
     st.markdown("#### Top 3 digits")
     st.dataframe(
         pd.DataFrame([{"อันดับ": i + 1, "เลขเด่น": d, "จำนวนครั้ง": n} for i, (d, n) in enumerate(p["frequency"][:3])]),
-        width="stretch",
+        use_container_width=True,
         hide_index=True,
     )
 
@@ -648,7 +687,7 @@ def show_lao_prediction(pairs, base, count, source):
             {"สูตร": "Formula 8 Catalyst", "ผลลัพธ์": e["p_f8"]},
             {"สูตร": "Rotation", "ผลลัพธ์": e["p_rot"]},
         ]),
-        width="stretch",
+        use_container_width=True,
         hide_index=True,
     )
 
@@ -659,13 +698,13 @@ def show_lao_prediction(pairs, base, count, source):
 
     st.markdown("#### 3D Candidates (จัดอันดับผสาน Daily Number)")
     if summary_digits["ranked_3d"]:
-        st.dataframe(pd.DataFrame(summary_digits["ranked_3d"]), width="stretch", hide_index=True)
+        st.dataframe(pd.DataFrame(summary_digits["ranked_3d"]), use_container_width=True, hide_index=True)
     else:
         st.write("\n".join(f"{i + 1}. {n}" for i, n in enumerate(e["core_3d"])))
 
     st.markdown("#### 2D Candidates (จัดอันดับผสาน Daily Number)")
     if summary_digits["ranked_2d"]:
-        st.dataframe(pd.DataFrame(summary_digits["ranked_2d"]), width="stretch", hide_index=True)
+        st.dataframe(pd.DataFrame(summary_digits["ranked_2d"]), use_container_width=True, hide_index=True)
     else:
         st.write("\n".join(f"{i + 1}. {n}" for i, n in enumerate(e["core_2d"])))
 
@@ -686,14 +725,17 @@ def show_lao_prediction(pairs, base, count, source):
             .reset_index()
         )
         summary["เฉลี่ยเลขตรง"] = summary["เฉลี่ยเลขตรง"].round(2)
-        st.dataframe(summary.sort_values(["ตรง3D", "ตรง2D", "ตรง4D"], ascending=False), width="stretch", hide_index=True)
+        st.dataframe(summary.sort_values(["ตรง3D", "ตรง2D", "ตรง4D"], ascending=False), use_container_width=True, hide_index=True)
         with st.expander("ดู Backtest รายงวด"):
-            st.dataframe(bt, width="stretch", hide_index=True)
+            st.dataframe(bt, use_container_width=True, hide_index=True)
 
 
-def show_hanoi_prediction(df, source):
+def show_hanoi_prediction(df, source, hanoi_mtime: float):
     st.subheader("HANOI AI PROFESSIONAL v2.0 — 10 Formula Engine")
     st.caption(f"ประวัติ {len(df):,} งวด • แหล่งข้อมูล: {source}")
+    if hanoi_engine is None:
+        st.error(f"ไม่สามารถโหลดโมดูล Hanoi Engine ได้: {ENGINE_IMPORT_ERROR}")
+        return
     if df.empty:
         st.warning("ยังไม่มีประวัติฮานอย กรุณา Sync หรือเติม CSV ก่อน")
         return
@@ -703,7 +745,7 @@ def show_hanoi_prediction(df, source):
     today = datetime.now().strftime("%A")
     default = day_options.index(today) if today in day_options else 0
     day = st.selectbox("เลือกวันงวดถัดไป", day_options, index=default, key="hanoi_day")
-    p = cached_hanoi_prediction(df, day)
+    p = cached_hanoi_prediction(hanoi_mtime, day)
     if not p:
         st.warning("ข้อมูลยังไม่พอสำหรับคำนวณ")
         return
@@ -739,9 +781,9 @@ def show_hanoi_prediction(df, source):
         [{"สูตร": k, "Weight": round(v, 3)} for k, v in sorted(p["weights"].items(), key=lambda x: x[1], reverse=True)]
     )
     st.markdown("#### Dynamic Formula Weights")
-    st.dataframe(weights, width="stretch", hide_index=True)
+    st.dataframe(weights, use_container_width=True, hide_index=True)
 
-    digit_bt = cached_hanoi_digit_backtest(df)
+    digit_bt = cached_hanoi_digit_backtest(hanoi_mtime)
     if not digit_bt.empty:
         st.markdown("#### Backtest เลขเด่นรายสูตร (Walk-forward)")
         digit_summary = (
@@ -752,17 +794,17 @@ def show_hanoi_prediction(df, source):
         )
         for col in ["Recall", "Precision", "F1"]:
             digit_summary[col] = (digit_summary[col] * 100).round(1)
-        st.dataframe(digit_summary, width="stretch", hide_index=True)
+        st.dataframe(digit_summary, use_container_width=True, hide_index=True)
         st.caption("Recall = สัดส่วนเลขที่ผลจริงมีอยู่ในชุดสูตร • Precision = ความกระชับของชุดเลข • F1 = คะแนนสมดุล")
 
-    ranking = cached_hanoi_ranking(df)
+    ranking = cached_hanoi_ranking(hanoi_mtime)
     if not ranking.empty:
         st.markdown("#### Formula Ranking / Walk-forward Backtest")
-        st.dataframe(ranking, width="stretch", hide_index=True)
-        detail = cached_hanoi_backtest_detail(df)
+        st.dataframe(ranking, use_container_width=True, hide_index=True)
+        detail = cached_hanoi_backtest_detail(hanoi_mtime)
         if not detail.empty:
             with st.expander("ดูผล Backtest รายงวด"):
-                st.dataframe(detail, width="stretch", hide_index=True)
+                st.dataframe(detail, use_container_width=True, hide_index=True)
 
     st.caption("คะแนน Hit และ Weight เป็นสถิติจากข้อมูลย้อนหลัง ไม่ใช่ความน่าจะเป็นหรือการรับประกันผล")
 
@@ -771,6 +813,9 @@ def main():
     st.set_page_config(page_title="Unified Lottery AI", page_icon="🧠", layout="wide")
     st.title("UNIFIED LOTTERY AI PROFESSIONAL")
     st.caption("Data Center + Lao AI + Hanoi AI • แยกฐานข้อมูล • รักษาเลขศูนย์นำหน้า")
+
+    if "sync_notice" not in st.session_state:
+        st.session_state["sync_notice"] = None
 
     with st.sidebar:
         st.subheader("ThaiORC Data Sync")
@@ -782,11 +827,12 @@ def main():
                     incoming = fetch_history("lao", int(years), int(max_pages))
                     saved, added = merge_save("lao", incoming)
                 write_log("lao", "success", len(saved), f"เพิ่มใหม่ {added} งวด")
-                st.success(f"หวยลาว: {len(saved)} งวด (เพิ่ม {added})")
+                st.session_state["sync_notice"] = ("success", f"หวยลาว: {len(saved):,} งวด (เพิ่ม {added:,} งวด)")
                 st.rerun()
             except Exception as e:
                 write_log("lao", "failed", 0, str(e))
-                st.error(f"Sync หวยลาวไม่สำเร็จ: {e}")
+                st.session_state["sync_notice"] = ("error", f"Sync หวยลาวไม่สำเร็จ: {e}")
+                st.rerun()
 
         if st.button("🔄 Sync หวยฮานอย"):
             try:
@@ -794,13 +840,23 @@ def main():
                     incoming = fetch_history("hanoi", int(years), int(max_pages))
                     saved, added = merge_save("hanoi", incoming)
                 write_log("hanoi", "success", len(saved), f"เพิ่มใหม่ {added} งวด")
-                st.success(f"หวยฮานอย: {len(saved)} งวด (เพิ่ม {added})")
+                st.session_state["sync_notice"] = ("success", f"หวยฮานอย: {len(saved):,} งวด (เพิ่ม {added:,} งวด)")
                 st.rerun()
             except Exception as e:
                 write_log("hanoi", "failed", 0, str(e))
-                st.error(f"Sync หวยฮานอยไม่สำเร็จ: {e}")
+                st.session_state["sync_notice"] = ("error", f"Sync หวยฮานอยไม่สำเร็จ: {e}")
+                st.rerun()
 
         st.caption("การ Sync ต้องใช้อินเทอร์เน็ต และรูปแบบตาราง ThaiORC อาจมีการเปลี่ยนแปลง")
+
+    notice = st.session_state.get("sync_notice")
+    if notice:
+        level, msg = notice
+        if level == "success":
+            st.success(msg)
+        else:
+            st.error(msg)
+        st.session_state["sync_notice"] = None
 
     lao_mtime = LAO_FILE.stat().st_mtime if LAO_FILE.exists() else 0.0
     hanoi_mtime = HANOI_FILE.stat().st_mtime if HANOI_FILE.exists() else 0.0
@@ -827,25 +883,29 @@ def main():
         with sub[0]:
             show_lao_prediction(lao_pairs, lao_base, lao_count, lao_source)
         with sub[1]:
-            show_hanoi_prediction(hanoi_df, hanoi_source)
+            show_hanoi_prediction(hanoi_df, hanoi_source, hanoi_mtime)
 
     with tabs[2]:
         st.subheader("history_lao.csv")
         st.caption("date, first_prize, top_3, top_2, bottom_2")
-        st.dataframe(lao_db.head(200), width="stretch", hide_index=True)
+        st.dataframe(lao_db.head(200), use_container_width=True, hide_index=True)
         if LAO_FILE.exists():
-            st.download_button("ดาวน์โหลด history_lao.csv", LAO_FILE.read_bytes(), "history_lao.csv", "text/csv", width="stretch")
+            st.download_button("ดาวน์โหลด history_lao.csv", LAO_FILE.read_bytes(), "history_lao.csv", "text/csv", use_container_width=True)
 
     with tabs[3]:
         st.subheader("history_hanoi.csv")
         st.caption("date, special, first_prize, top_3, bottom_2")
-        st.dataframe(hanoi_db.head(200), width="stretch", hide_index=True)
+        st.dataframe(hanoi_db.head(200), use_container_width=True, hide_index=True)
         if HANOI_FILE.exists():
-            st.download_button("ดาวน์โหลด history_hanoi.csv", HANOI_FILE.read_bytes(), "history_hanoi.csv", "text/csv", width="stretch")
+            st.download_button("ดาวน์โหลด history_hanoi.csv", HANOI_FILE.read_bytes(), "history_hanoi.csv", "text/csv", use_container_width=True)
 
     with tabs[4]:
         if SYNC_LOG.exists():
-            st.dataframe(pd.read_csv(SYNC_LOG, dtype=str, keep_default_na=False).iloc[::-1], width="stretch", hide_index=True)
+            try:
+                log_df = pd.read_csv(SYNC_LOG, dtype=str, keep_default_na=False).iloc[::-1]
+                st.dataframe(log_df, use_container_width=True, hide_index=True)
+            except Exception as exc:
+                st.warning(f"อ่านไฟล์บันทึก Sync ไม่ได้: {exc}")
         else:
             st.caption("ยังไม่มีประวัติการ Sync")
 

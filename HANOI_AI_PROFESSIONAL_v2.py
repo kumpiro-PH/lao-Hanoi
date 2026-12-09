@@ -16,7 +16,7 @@ RECENT_WINDOW = 30
 DEFAULT_DAILY_NUMBERS = {
     "Monday": "914520",
     "Tuesday": "194286",
-    "Wednesday": "431560",
+    "Wednesday": "539467",
     "Thursday": "978563",
     "Friday": "865032",
     "Saturday": "319820",

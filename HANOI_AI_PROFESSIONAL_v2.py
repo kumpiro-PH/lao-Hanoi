@@ -14,7 +14,7 @@ RECENT_WINDOW = 30
 
 # ชุดเลขประจำวันตั้งต้นจากไฟล์เดิม
 DEFAULT_DAILY_NUMBERS = {
-    "Monday": "914520",
+    "Monday": "547029",
     "Tuesday": "194286",
     "Wednesday": "539467",
     "Thursday": "978563",

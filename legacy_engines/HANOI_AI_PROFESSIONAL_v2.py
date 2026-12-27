@@ -12,16 +12,19 @@ CSV_FILE = "history_hanoi.csv"
 MIN_HISTORY_FOR_DYNAMIC_WEIGHT = 10
 RECENT_WINDOW = 30
 
-# ชุดเลขประจำวันตั้งต้นจากไฟล์เดิม
-DEFAULT_DAILY_NUMBERS = {
-    "Monday": "940627",
-    "Tuesday": "017562",
-    "Wednesday": "394517",
-    "Thursday": "643951",
-    "Friday": "974516",
-    "Saturday": "820739",
-    "Sunday": "470076",
+# ชุด Static Daily Number ที่ผู้ใช้กำหนด (6 หลักต่อวัน)
+DAILY_NUMBERS = {
+    "Monday":    "459781",
+    "Tuesday":   "963840",
+    "Wednesday": "698741",
+    "Thursday":  "245198",
+    "Friday":    "761432",
+    "Saturday":  "094756",
+    "Sunday":    "678304",
 }
+
+# Alias เพื่อรักษาความเข้ากันได้กับ app.py และฟังก์ชันเดิมทั้งหมด
+DEFAULT_DAILY_NUMBERS = DAILY_NUMBERS
 
 FORMULAS = [
     "Carry Over",

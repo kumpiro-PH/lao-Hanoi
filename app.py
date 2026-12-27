@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """UNIFIED LOTTERY AI v2 — Data Center + Lao/Hanoi prediction dashboards."""
 from __future__ import annotations
-import re, time, sys
+import re, time, sys, json
 from io import StringIO
 from pathlib import Path
 from datetime import datetime
@@ -276,14 +276,58 @@ def show_lao_prediction(pairs,base,count,source):
         st.dataframe(summary.sort_values(["ตรง3D","ตรง2D","ตรง4D"],ascending=False),width="stretch",hide_index=True)
         with st.expander("ดู Backtest รายงวด"): st.dataframe(bt,width="stretch",hide_index=True)
 
+def load_hanoi_daily_numbers():
+    """Load editable Static Daily Numbers; fall back to engine defaults."""
+    defaults = dict(hanoi_engine.DEFAULT_DAILY_NUMBERS)
+    config_path = DATA_DIR / "hanoi_daily_numbers.json"
+    try:
+        if config_path.exists():
+            saved = json.loads(config_path.read_text(encoding="utf-8"))
+            for day in defaults:
+                value = str(saved.get(day, defaults[day])).strip()
+                if len(value) == 6 and value.isdigit():
+                    defaults[day] = value
+    except Exception:
+        pass
+    return defaults
+
+
+def save_hanoi_daily_numbers(numbers):
+    config_path = DATA_DIR / "hanoi_daily_numbers.json"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config_path.write_text(json.dumps(numbers, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
 def show_hanoi_prediction(df,source):
     st.subheader("HANOI AI PROFESSIONAL v2.0 — 10 Formula Engine")
     st.caption(f"ประวัติ {len(df):,} งวด • แหล่งข้อมูล: {source}")
     if df.empty: st.warning("ยังไม่มีประวัติฮานอย กรุณา Sync หรือเติม CSV ก่อน"); return
     latest=df.iloc[-1]
+    daily_numbers = load_hanoi_daily_numbers()
     day_options=list(hanoi_engine.DEFAULT_DAILY_NUMBERS); today=datetime.now().strftime("%A"); default=day_options.index(today) if today in day_options else 0
     day=st.selectbox("เลือกวันงวดถัดไป",day_options,index=default,key="hanoi_day")
-    p=hanoi_engine.generate_prediction(df,day)
+
+    with st.expander("⚙️ ตั้งค่า Static Daily Number (แก้ไขได้ 7 วัน)", expanded=False):
+        st.caption("กำหนดเลขตั้งต้น 6 หลักของแต่ละวัน ระบบจะนำไปผสมกับสถิติย้อนหลังเพื่อสร้าง Hybrid Daily Number")
+        edited_daily = {}
+        daily_cols = st.columns(2)
+        for idx, weekday in enumerate(day_options):
+            with daily_cols[idx % 2]:
+                edited_daily[weekday] = st.text_input(
+                    weekday, value=daily_numbers[weekday], max_chars=6,
+                    key=f"hanoi_static_{weekday}"
+                ).strip()
+        if st.button("💾 บันทึก Static Daily Numbers", key="save_hanoi_daily", width="stretch"):
+            invalid = [d for d, value in edited_daily.items() if len(value) != 6 or not value.isdigit()]
+            if invalid:
+                st.error("กรุณากรอกตัวเลขให้ครบ 6 หลัก: " + ", ".join(invalid))
+            else:
+                save_hanoi_daily_numbers(edited_daily)
+                st.success("บันทึกเลขตั้งต้นทั้ง 7 วันแล้ว")
+                st.rerun()
+        daily_numbers = edited_daily
+
+    p=hanoi_engine.generate_prediction(df,day,base_numbers=daily_numbers)
     if not p: st.warning("ข้อมูลยังไม่พอสำหรับคำนวณ"); return
     # Vertical layout: one metric or result section per row.
     st.markdown("### ผลย้อนหลังล่าสุด")
@@ -291,8 +335,12 @@ def show_hanoi_prediction(df,source):
     st.metric("ผล 3D ล่าสุด",str(latest["top_3"]))
     st.metric("ผล 2D ล่าสุด",str(latest["bottom_2"]))
 
-    st.markdown("### Daily Number")
-    st.metric("เลขประจำวัน",p["daily"])
+    daily_parts = hanoi_engine.daily_number_components(day, df, daily_numbers)
+    st.markdown("### Daily Number — Hybrid Mode")
+    st.metric("Static Daily", daily_parts["static"])
+    st.metric("Dynamic Daily", daily_parts["dynamic"])
+    st.metric("Active Hybrid Daily", p["daily"])
+    st.caption(f"ใช้ข้อมูลย้อนหลัง {daily_parts['history_used']} งวด • Hybrid ใช้ความถี่ 3D+2D และโบนัสเลข Static 1.5 ต่อหลัก")
 
     st.markdown("### สรุปตัวเลข")
     st.metric("เด่น",p["den"])

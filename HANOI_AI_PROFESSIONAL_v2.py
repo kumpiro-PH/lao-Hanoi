@@ -13,14 +13,14 @@ MIN_HISTORY_FOR_DYNAMIC_WEIGHT = 10
 RECENT_WINDOW = 30
 
 # ชุดเลขประจำวันตั้งต้นจากไฟล์เดิม
-DEFAULT_DAILY_NUMBERS = {
-    "Monday": "547029",
-    "Tuesday": "194286",
-    "Wednesday": "539467",
-    "Thursday": "978563",
-    "Friday": "865032",
-    "Saturday": "319820",
-    "Sunday": "325984",
+DAILY_NUMBERS = {
+    "Monday":    "459781",
+    "Tuesday":   "963840",
+    "Wednesday": "698741",
+    "Thursday":  "245198",
+    "Friday":    "761432",
+    "Saturday":  "094756",
+    "Sunday":    "678304",
 }
 
 FORMULAS = [

@@ -146,33 +146,50 @@ def get_transformations(top_3_str, bottom_2_str="00"):
     }
 
 
-def daily_number_for_day(day, history=None):
-    """สร้าง Daily Number แบบ Dynamic จากข้อมูลเดิม หากมี history มากพอ.
-    ถ้ายังมีข้อมูลน้อย จะใช้ชุดตั้งต้นจากเวอร์ชันเดิม.
-    """
-    base = DEFAULT_DAILY_NUMBERS.get(day, "000000")
-    if history is None or len(history) < MIN_HISTORY_FOR_DYNAMIC_WEIGHT:
-        return base
+def daily_number_components(day, history=None, base_numbers=None):
+    """คืนค่า Static, Dynamic และ Hybrid Daily Number แยกกัน.
 
-    # ใช้ความถี่ digit จากผล 3D+2D ในงวดล่าสุด โดยผสมกับ Daily เดิม
+    Hybrid คงอัลกอริทึมเดิม: ใช้ความถี่ 3D+2D ย้อนหลังไม่เกิน 30 งวด
+    และเพิ่มโบนัส 1.5 ให้แต่ละหลักที่อยู่ใน Static Number
+    เมื่อข้อมูลยังไม่ถึง 10 งวด จะใช้ Static Number เป็น Hybrid ชั่วคราว.
+    """
+    numbers = DEFAULT_DAILY_NUMBERS if base_numbers is None else base_numbers
+    static = str(numbers.get(day, DEFAULT_DAILY_NUMBERS.get(day, "000000"))).strip()
+    if len(static) != 6 or not static.isdigit():
+        static = DEFAULT_DAILY_NUMBERS.get(day, "000000")
+
+    if history is None or len(history) < MIN_HISTORY_FOR_DYNAMIC_WEIGHT:
+        return {"static": static, "dynamic": "รอข้อมูลครบ 10 งวด", "hybrid": static,
+                "history_used": 0 if history is None else len(history)}
+
     recent = history.tail(min(RECENT_WINDOW, len(history)))
     freq = Counter()
     for _, row in recent.iterrows():
         freq.update(str(row["top_3"]))
         freq.update(str(row["bottom_2"]))
 
-    # คะแนน = ความถี่ + โบนัสเลขจาก daily เดิม เพื่อไม่ให้ระบบเปลี่ยนแรงเกินไป
+    # Dynamic ล้วน: 6 หลักที่มีความถี่สูงสุดจากข้อมูลย้อนหลัง
+    dynamic_order = sorted((str(i) for i in range(10)), key=lambda d: (-freq[d], d))
+    dynamic = "".join(dynamic_order[:6])
+
+    # Hybrid: ความถี่จริง + โบนัส 1.5 สำหรับหลักใน Static Number (คงสูตรเดิม)
     score = {str(i): float(freq[str(i)]) for i in range(10)}
-    for d in base:
-        score[d] += 1.5
+    for digit in static:
+        score[digit] += 1.5
+    hybrid_order = sorted(score, key=lambda d: (-score[d], d))
+    hybrid = "".join(hybrid_order[:6])
+    return {"static": static, "dynamic": dynamic, "hybrid": hybrid,
+            "history_used": len(recent)}
 
-    ordered = sorted(score, key=lambda d: (-score[d], d))
-    return "".join(ordered[:6])
+
+def daily_number_for_day(day, history=None, base_numbers=None):
+    """คืนค่า Hybrid Daily Number; ค่าเริ่มต้นและ backtest เดิมยังคงเหมือนเดิม."""
+    return daily_number_components(day, history, base_numbers)["hybrid"]
 
 
-def formula_candidates(base_t3, base_b2, next_day, history=None):
+def formula_candidates(base_t3, base_b2, next_day, history=None, base_numbers=None):
     trans = get_transformations(base_t3, base_b2)
-    daily = daily_number_for_day(next_day, history)
+    daily = daily_number_for_day(next_day, history, base_numbers)
 
     candidates = defaultdict(set)
     candidates["Carry Over"].update(trans["carry_over"])
@@ -314,13 +331,13 @@ def dynamic_weights(df):
     return weights
 
 
-def digit_scores(df, next_day):
+def digit_scores(df, next_day, base_numbers=None):
     if df.empty:
         return {str(i): 0.0 for i in range(10)}, {}, "000000"
 
     latest = df.iloc[-1]
     candidates, daily, trans = formula_candidates(
-        latest["top_3"], latest["bottom_2"], next_day, df
+        latest["top_3"], latest["bottom_2"], next_day, df, base_numbers
     )
     weights = dynamic_weights(df)
     scores = {str(i): 0.0 for i in range(10)}
@@ -342,12 +359,12 @@ def digit_scores(df, next_day):
     return scores, weights, daily
 
 
-def generate_prediction(df, next_day):
+def generate_prediction(df, next_day, base_numbers=None):
     if df.empty:
         return None
 
     latest = df.iloc[-1]
-    scores, weights, daily = digit_scores(df, next_day)
+    scores, weights, daily = digit_scores(df, next_day, base_numbers)
     ordered = sorted(scores, key=lambda d: (-scores[d], d))
     den = ordered[0]
     rong = ordered[1:4]
